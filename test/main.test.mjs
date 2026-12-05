@@ -233,6 +233,127 @@ test('links: other sites open in the system browser; nothing else can be navigat
   quit();
 });
 
+const B = 'bbbbbbbbbbbbbbbbbbbbbbbb';
+const tick = () => new Promise((r) => { setImmediate(r); });
+
+test('topic links in a message switch the window to that chat; they never reach the system browser', async () => {
+  net();
+  const win = await launch({ cookies: [liveCookie()] });
+  const wc = win.webContents;
+  // The chat renders message links target=_blank: the new-window path.
+  assert.deepEqual(wc.openHandler({ url: `${CHAT}/${A}` }), { action: 'deny' });
+  assert.equal(wc.url, `${CHAT}/${A}`);
+  assert.deepEqual(wc.openHandler({ url: `https://agent-getway.f-proj.com/chat/${B}` }), { action: 'deny' });
+  assert.equal(wc.url, `${CHAT}/${B}`);
+  assert.deepEqual(wc.openHandler({ url: `getway-chat://chat/${A}` }), { action: 'deny' });
+  assert.equal(wc.url, `${CHAT}/${A}`);
+  // A plain link in the path form, or to getway-chat://: the chat's own route instead.
+  assert.equal(wc.navigate(`https://agent-getway.f-proj.com/chat/${B}`), false);
+  await tick();
+  assert.equal(wc.url, `${CHAT}/${B}`);
+  assert.equal(wc.navigate(`getway-chat://chat/${A}`), false);
+  await tick();
+  assert.equal(wc.url, `${CHAT}/${A}`);
+  assert.equal(wc.navigate(`${CHAT}/${B}`), true, 'the #/chat route is the page\'s own');
+  assert.deepEqual(fake.opened, []);
+  assert.equal(fake.windows.length, 1);
+  // Not a topic link: as before.
+  assert.equal(wc.navigate('getway-chat://evil/x'), false);
+  wc.openHandler({ url: 'https://agent-getway.f-proj.com/chat/nothex' });
+  assert.deepEqual(fake.opened, ['https://agent-getway.f-proj.com/chat/nothex']);
+  quit();
+});
+
+test('a topic link clicked outside the app brings the window up on that chat', async () => {
+  net();
+  const win = await launch({ cookies: [liveCookie()] });
+  assert.deepEqual(fake.protocolClients, [['getway-chat']], 'the scheme is registered at launch');
+  const wc = win.webContents;
+  // Windows and Linux: the OS launches the app again with the link; the lock sends it here.
+  win.visible = false;
+  fake.appEvents.emit('second-instance', {}, ['/opt/Getway Chat/getway-chat', `getway-chat://chat/${A}`], '/');
+  assert.equal(win.visible, true);
+  assert.equal(wc.url, `${CHAT}/${A}`);
+  // macOS: open-url.
+  win.visible = false;
+  let prevented = false;
+  fake.appEvents.emit('open-url', { preventDefault: () => { prevented = true; } }, `getway-chat://chat/${B}`);
+  assert.equal(prevented, true);
+  assert.equal(win.visible, true);
+  assert.equal(wc.url, `${CHAT}/${B}`);
+  // No link, or not a topic link: the window comes back as it was.
+  win.visible = false;
+  fake.appEvents.emit('second-instance', {}, ['/opt/Getway Chat/getway-chat'], '/');
+  fake.appEvents.emit('open-url', { preventDefault() {} }, 'getway-chat://evil/x');
+  assert.equal(win.visible, true);
+  assert.equal(wc.url, `${CHAT}/${B}`);
+  assert.deepEqual(fake.opened, []);
+  quit();
+});
+
+test('a launch by a topic link opens on that chat', async (t) => {
+  const argv = process.argv;
+  t.after(() => { process.argv = argv; });
+  process.argv = [...argv, `getway-chat://chat/${A}`];
+  net();
+  const win = await launch({ cookies: [liveCookie()] });
+  assert.equal(win.webContents.url, `${CHAT}/${A}`);
+  quit();
+});
+
+test('signed out, a topic link shows Sign in, and the chat opens after it; a later reopen does not', async () => {
+  net();
+  const win = await launch();
+  win.visible = false;
+  fake.appEvents.emit('open-url', { preventDefault() {} }, `getway-chat://chat/${A}`);
+  assert.equal(win.visible, true);
+  assert.equal(win.webContents.url, START);
+  fake.onOpenExternal = async (url) => {
+    const a = new URL(url);
+    await realFetch(`${a.searchParams.get('redirect_uri')}?code=c0de&state=${a.searchParams.get('state')}`);
+  };
+  await fake.handlers['getway:sign-in'](startFrame);
+  await until(() => win.webContents.url === `${CHAT}/${A}`, 'the linked chat');
+  // On screen: done with it. Try again after an outage opens the chat list, not that chat again.
+  win.webContents.emit('did-fail-load', {}, -106, 'ERR_INTERNET_DISCONNECTED', CHAT, true);
+  await fake.handlers['getway:retry'](startFrame);
+  assert.equal(win.webContents.url, CHAT);
+  quit();
+});
+
+test('a topic link whose load finds the session ended opens the chat after signing in again', async () => {
+  net();
+  const win = await launch({ cookies: [liveCookie()] });
+  fake.redirects[`${CHAT}/${A}`] = 'https://auth.f-proj.com/login?rd=x';
+  fake.appEvents.emit('open-url', { preventDefault() {} }, `https://agent-getway.f-proj.com/chat/${A}`);
+  await until(() => win.webContents.url === START, 'the start page');
+  assert.equal(fake.cookies.length, 0);
+  delete fake.redirects[`${CHAT}/${A}`];
+  fake.onOpenExternal = async (url) => {
+    const a = new URL(url);
+    await realFetch(`${a.searchParams.get('redirect_uri')}?code=c0de&state=${a.searchParams.get('state')}`);
+  };
+  await fake.handlers['getway:sign-in'](startFrame);
+  await until(() => win.webContents.url === `${CHAT}/${A}`, 'the linked chat');
+  quit();
+});
+
+test('Sign out forgets a topic link still waiting', async () => {
+  net();
+  const win = await launch({ cookies: [liveCookie()] });
+  fake.redirects[`${CHAT}/${A}`] = 'https://auth.f-proj.com/logout?rd=x';
+  fake.appEvents.emit('open-url', { preventDefault() {} }, `getway-chat://chat/${A}`);
+  await until(() => lastStatus(win)?.message === 'You signed out.', 'signed out');
+  delete fake.redirects[`${CHAT}/${A}`];
+  fake.onOpenExternal = async (url) => {
+    const a = new URL(url);
+    await realFetch(`${a.searchParams.get('redirect_uri')}?code=c0de&state=${a.searchParams.get('state')}`);
+  };
+  await fake.handlers['getway:sign-in'](startFrame);
+  await until(() => win.webContents.url === CHAT, 'the chat list');
+  quit();
+});
+
 test('a file the agent sent downloads in the app, with its session; the chat stays; other links unchanged', async () => {
   net();
   const win = await launch({ cookies: [liveCookie()] });
@@ -364,6 +485,7 @@ test('smoke: a signed-out gateway visit is redirected to /login, cancelled, and 
   assert.equal(report.ok, true);
   assert.equal(report.step, 'done');
   assert.equal(report.guard, 'expired');
+  assert.deepEqual(fake.protocolClients, [], 'the smoke never registers getway-chat:// on a CI machine');
   assert.deepEqual(report.probe.answer, '302 https://auth.f-proj.com/login');
   assert.deepEqual(report.tray_icons.map((i) => [i.empty, i.size.width, i.scales, i.template]),
     [[false, 16, [1, 1.5, 2], false], [false, 16, [1, 1.5, 2], false]], 'the white tray PNGs, 16 px, @1.5x, @2x');

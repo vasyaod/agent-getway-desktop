@@ -21,6 +21,7 @@ export function reset({ userData, cookies = [], focused = true } = {}) {
     handlers: {}, // ipcMain.handle
     appEvents: new EventEmitter(),
     badge: [],
+    protocolClients: [], // app.setAsDefaultProtocolClient's arguments
     exited: null,
     userAgent: 'Mozilla/5.0 Chrome/140 Electron/45',
     permissionCheck: null,
@@ -54,6 +55,7 @@ export const app = {
     return fake.userData;
   },
   setPath: (name, p) => { if (name === 'userData') fake.userData = p; },
+  setAsDefaultProtocolClient: (...args) => { fake.protocolClients.push(args); return true; },
   setBadgeCount: (n) => { fake.badge.push(n); return true; },
   getBadgeCount: () => fake.badge.at(-1) ?? 0,
   quit: () => { fake.appEvents.emit('before-quit'); fake.exited = 0; },

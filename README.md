@@ -57,7 +57,8 @@ gh attestation verify GetwayChat-linux-x64.AppImage -R vasyaod/agent-getway-desk
   `ui/src/appMode.js`, agent-getway#136).
 - **Links to other sites** (the swarm session link, GitHub, anything not
   agent-getway.f-proj.com) open in your browser. So does anything the chat opens in a new tab.
-  Nothing else can be navigated to inside the window (`src/navigation.js`).
+  Nothing else can be navigated to inside the window (`src/navigation.js`). Links to a chat
+  are the exception: they open in the app (see **Topic links** below).
 - **Files the agent sends** (agent-getway#223): images and MP4/WebM videos show in the chat.
   Anything else, PDFs included, is a download card. Clicking it opens a Save dialog in your
   Downloads folder. The app fetches the file with its own sign-in and never hands a gateway file
@@ -71,6 +72,56 @@ gh attestation verify GetwayChat-linux-x64.AppImage -R vasyaod/agent-getway-desk
   **Quit Getway Chat** is in the tray menu, and on macOS also in the app menu.
 - **The microphone** is the only device the chat may use (voice messages), and only
   agent-getway.f-proj.com may ask for it. macOS asks once.
+
+## Topic links
+
+A topic link points to one Getway chat (agent-getway#308). Agents can hand you one when you ask
+"find the topic where we discussed X". The app treats these as topic links
+(`src/navigation.js` `topicChatId`). `<id>` is the chat's 24-hex id:
+
+| Link | Where it comes from |
+|---|---|
+| `https://agent-getway.f-proj.com/#/chat/<id>` | the web chat's own address for a chat |
+| `https://agent-getway.f-proj.com/chat/<id>` | the path form proposed in agent-getway#308, which Android App Links can claim |
+| `getway-chat://chat/<id>` | this app's own scheme |
+
+**Inside the app (macOS, Windows, Linux):** clicking a topic link in a chat message switches the
+window to that chat. It never opens the system browser. Other links behave as before.
+
+**From outside the app** (Telegram, email, a browser, a terminal):
+
+| | `https://…` topic link | `getway-chat://chat/<id>` |
+|---|---|---|
+| macOS | opens in the browser | opens the app on the chat (Info.plist `CFBundleURLTypes`) |
+| Windows | opens in the browser | opens the app on the chat (registered for your user when the app starts) |
+| Linux (deb) | opens in the browser | opens the app on the chat (`MimeType=x-scheme-handler/getway-chat` in its `.desktop` file) |
+| Linux (AppImage) | opens in the browser | only once the AppImage is integrated into the desktop (see below) |
+
+None of the three desktop OSes lets this app claim an `https` link:
+
+- **macOS:** Universal Links work only for an app signed with an Apple Developer Team ID and carrying
+  the `associated-domains` entitlement. The site must also serve
+  `/.well-known/apple-app-site-association`. This app is ad-hoc signed (see *Download*).
+- **Windows:** "Apps for websites" works only for packaged (MSIX) apps, and the site must serve
+  `/.well-known/windows-app-web-link`. This app ships as an NSIS installer.
+- **Linux:** a desktop file can claim a scheme only as a whole (`x-scheme-handler/https`), which
+  would take over every web link. Nothing can claim just one host.
+
+So an `https` topic link clicked outside the app opens the web chat in your browser, through sign-in,
+on that chat (agent-getway#308). A `getway-chat://chat/<id>` link opens the app instead. Telegram
+does not make custom schemes clickable, so on the desktop such a link comes from a page, a
+shortcut or a terminal, e.g. `open getway-chat://chat/<id>` (macOS),
+`start getway-chat://chat/<id>` (Windows) or `xdg-open getway-chat://chat/<id>` (Linux).
+
+When the app is already running, the link brings its window to the front on that chat. When it
+isn't, the link starts it on that chat. **Signed out**, the app shows **Sign in**, and the chat
+opens after you sign in. The same happens when the sign-in turns out to have ended while the chat
+was loading. Signing out forgets the chat.
+
+**AppImage:** the scheme works once the AppImage has a desktop file, for example through
+AppImageLauncher, or one you write to `~/.local/share/applications/getway-chat.desktop` with
+`Exec=/path/to/GetwayChat-linux-x64.AppImage %U` and
+`MimeType=x-scheme-handler/getway-chat;`, then `update-desktop-database ~/.local/share/applications`.
 
 ## How sign-in works
 

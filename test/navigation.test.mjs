@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { classify, isGatewayDownload, openChatId } from '../src/navigation.js';
+import { argvTopic, classify, isGatewayDownload, openChatId, topicChatId } from '../src/navigation.js';
 
 test('classify: the gateway loads, auth.f-proj.com is turned back, the rest goes out or nowhere', () => {
   assert.equal(classify('https://agent-getway.f-proj.com/#/chat'), 'gateway');
@@ -55,4 +55,47 @@ test('isGatewayDownload: the gateway and its page\'s blobs; nothing else', () =>
     'http://agent-getway.f-proj.com/api/web/chats/c/files/f', 'https://auth.f-proj.com/x', 'file:///etc/passwd', 'nonsense']) {
     assert.equal(isGatewayDownload(u), false, u);
   }
+});
+
+test('topicChatId: the #/chat route, the /chat/<id> path and getway-chat://chat/<id>; nothing else', () => {
+  const id = '0123456789abcdef01234567';
+  for (const u of [
+    `https://agent-getway.f-proj.com/#/chat/${id}`,
+    `https://AGENT-GETWAY.f-proj.com/#/chat/${id}`,
+    `https://agent-getway.f-proj.com/chat/${id}`,
+    `https://agent-getway.f-proj.com/chat/${id}/`,
+    `https://agent-getway.f-proj.com/chat/${id}?from=agent`,
+    `getway-chat://chat/${id}`,
+    `getway-chat://chat/${id}/`,
+    `GETWAY-CHAT://chat/${id}`,
+  ]) assert.equal(topicChatId(u), id, u);
+  for (const u of [
+    'https://agent-getway.f-proj.com/#/chat',
+    'https://agent-getway.f-proj.com/chat/',
+    'https://agent-getway.f-proj.com/chat/nothex',
+    `https://agent-getway.f-proj.com/chat/${id}/more`,
+    `https://agent-getway.f-proj.com/chat/${id}#/chat/other`,
+    `https://agent-getway.f-proj.com/x/chat/${id}`,
+    `https://agent-getway.f-proj.com/api/web/chats/${id}/files/f`,
+    `http://agent-getway.f-proj.com/chat/${id}`,
+    `https://user:pw@agent-getway.f-proj.com/chat/${id}`,
+    `https://evil.example/chat/${id}`,
+    `https://evil.example/#/chat/${id}`,
+    `getway-chat://evil/${id}`,
+    `getway-chat://chat/${id}/more`,
+    `getway-chat://chat:1/${id}`,
+    `getway-chat://u@chat/${id}`,
+    `getway-chat:chat/${id}`,
+    `com.fproj.getway://chat/${id}`,
+    'nonsense',
+  ]) assert.equal(topicChatId(u), null, u);
+});
+
+test('argvTopic: the first topic link on a command line', () => {
+  const id = '0123456789abcdef01234567';
+  assert.equal(argvTopic(['/opt/Getway Chat/getway-chat', `getway-chat://chat/${id}`]), id);
+  assert.equal(argvTopic(['GetwayChat.exe', '--allow-file-access-from-files', `https://agent-getway.f-proj.com/chat/${id}`]), id);
+  assert.equal(argvTopic(['electron', '.']), null);
+  assert.equal(argvTopic(undefined), null);
+  assert.equal(argvTopic(['x', 42, null]), null);
 });

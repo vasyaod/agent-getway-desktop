@@ -5,6 +5,14 @@ export const GATEWAY = 'https://agent-getway.f-proj.com/';
 export const GATEWAY_HOST = 'agent-getway.f-proj.com';
 export const CHAT_URL = `${GATEWAY}#/chat`;
 
+/**
+ * The app's own URL scheme: getway-chat://chat/<id> opens (or brings up) the app on that chat.
+ * The OS hands it to the app on macOS (Info.plist CFBundleURLTypes), Windows (registered per user
+ * at launch) and Linux (the deb's .desktop MimeType). https topic links cannot be claimed by this
+ * app on any of the three (README "Topic links").
+ */
+export const SCHEME = 'getway-chat';
+
 /** auth.f-proj.com, the SSO for every *.f-proj.com service (auth-service README "OAuth for apps"). */
 export const AUTH = 'https://auth.f-proj.com';
 export const AUTH_HOST = 'auth.f-proj.com';
