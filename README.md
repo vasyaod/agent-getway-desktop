@@ -77,16 +77,18 @@ gh attestation verify GetwayChat-linux-x64.AppImage -R vasyaod/agent-getway-desk
 
 A topic link points to one Getway chat (agent-getway#308). Agents can hand you one when you ask
 "find the topic where we discussed X". The app treats these as topic links
-(`src/navigation.js` `topicChatId`). `<id>` is the chat's 24-hex id:
+(`src/navigation.js` `topicChatId` and `topicSessionUrl`). `<id>` is the chat's 24-hex id:
 
 | Link | Where it comes from |
 |---|---|
 | `https://agent-getway.f-proj.com/#/chat/<id>` | the web chat's own address for a chat |
-| `https://agent-getway.f-proj.com/chat/<id>` | the path form proposed in agent-getway#308, which Android App Links can claim |
-| `getway-chat://chat/<id>` | this app's own scheme |
+| `https://agent-getway.f-proj.com/chat/<id>` | the path form, live since agent-getway#311, which Android App Links can claim. The gateway answers it with a redirect to `#/chat/<id>` |
+| `https://agent-getway.f-proj.com/chat/s/<session id>` | the session form, live since agent-getway#311. This is what an agent hands back after a search: the swarm session id (8 to 64 hex digits and dashes) of the chat's conversation. Only the gateway knows which chat that is; it redirects to `#/chat/<id>`, or shows a "Chat not found" page |
+| `getway-chat://chat/<id>` | this app's own scheme. It takes a chat id only, never a session id |
 
 **Inside the app (macOS, Windows, Linux):** clicking a topic link in a chat message switches the
-window to that chat. It never opens the system browser. Other links behave as before.
+window to that chat. A middle click or a Ctrl/Cmd/Shift click does the same. It never opens the
+system browser. Other links behave as before.
 
 **From outside the app** (Telegram, email, a browser, a terminal):
 

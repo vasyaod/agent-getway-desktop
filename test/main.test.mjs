@@ -264,6 +264,53 @@ test('topic links in a message switch the window to that chat; they never reach 
   quit();
 });
 
+test('a /chat/s/<session id> link in a message loads in the window and lands on its chat; never the system browser (issue #11)', async () => {
+  net();
+  const win = await launch({ cookies: [liveCookie()] });
+  const wc = win.webContents;
+  const sid = '9465c5da-2c67-55c6-9d0c-51a22100dc9a';
+  const link = `https://agent-getway.f-proj.com/chat/s/${sid}`;
+  fake.redirects[link] = `${CHAT}/${B}`; // the gateway resolves the session to its chat
+  // A middle or Ctrl/Cmd/Shift click: the web chat lets it through, and it asks for a new window.
+  win.visible = false;
+  assert.deepEqual(wc.openHandler({ url: `${link}?from=agent` }), { action: 'deny' });
+  assert.equal(win.visible, true);
+  await until(() => wc.url === `${CHAT}/${B}`, 'the redirect to the chat');
+  assert.ok(wc.loads.includes(`${CHAT}/${B}`));
+  assert.deepEqual(fake.opened, []);
+  assert.equal(fake.windows.length, 1);
+  // A plain navigation to it (the guard) stays in the window as well.
+  assert.equal(wc.navigate(link), true);
+  assert.deepEqual(fake.opened, []);
+  delete fake.redirects[link];
+  // Not a session link: as before, the system browser, and the window stays where it was.
+  const before = wc.url;
+  const others = [
+    `https://evil.example/chat/s/${sid}`,
+    `http://agent-getway.f-proj.com/chat/s/${sid}`,
+    `https://user:pw@agent-getway.f-proj.com/chat/s/${sid}`,
+    `https://agent-getway.f-proj.com/chat/s/${sid}/more`,
+    'https://agent-getway.f-proj.com/chat/s/not-a-session',
+  ];
+  for (const u of others) assert.deepEqual(wc.openHandler({ url: u }), { action: 'deny' }, u);
+  await tick();
+  assert.deepEqual(fake.opened, others);
+  assert.equal(wc.url, before);
+  quit();
+});
+
+test('signed out, a /chat/s/ new-window request loads nothing and opens no browser', async () => {
+  net();
+  const win = await launch();
+  const wc = win.webContents;
+  const loads = wc.loads.length;
+  assert.deepEqual(wc.openHandler({ url: 'https://agent-getway.f-proj.com/chat/s/9465c5da-2c67-55c6-9d0c-51a22100dc9a' }), { action: 'deny' });
+  await tick();
+  assert.equal(wc.loads.length, loads);
+  assert.deepEqual(fake.opened, []);
+  quit();
+});
+
 test('a topic link clicked outside the app brings the window up on that chat', async () => {
   net();
   const win = await launch({ cookies: [liveCookie()] });

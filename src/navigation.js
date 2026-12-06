@@ -51,8 +51,8 @@ export const isChatId = (id) => typeof id === 'string' && CHAT_ID.test(id);
 /**
  * The chat a Getway topic link opens (issue #9), or null. A topic link is one of:
  *   https://agent-getway.f-proj.com/#/chat/<id>   the web chat's route today (HashRouter)
- *   https://agent-getway.f-proj.com/chat/<id>     the path form for agent-getway#308: Android App
- *                                                 Links match paths, never #fragments
+ *   https://agent-getway.f-proj.com/chat/<id>     the path form (agent-getway#308, live since #311):
+ *                                                 Android App Links match paths, never #fragments
  *   getway-chat://chat/<id>                       this app's own scheme, which the OS hands to it
  * with <id> a 24-hex chat id. Anything else, the gateway's other pages included, is not one.
  */
@@ -67,6 +67,27 @@ export function topicChatId(raw) {
     m = /^\/([0-9a-f]{24})\/?$/.exec(u.pathname);
   }
   return m ? m[1] : null;
+}
+
+const SESSION_ID = /^[0-9a-fA-F-]{8,64}$/; // agent-getway webchat/links.py SESSION_ID_RE
+
+/**
+ * The other topic link agent-getway#311 shipped, https://agent-getway.f-proj.com/chat/s/<session id>
+ * (issue #11): the link an agent hands back for "find the topic where we discussed X". Only the
+ * server knows the chat that session talks in, and answers the link with a 302 to /#/chat/<id>.
+ * So the app loads the link itself, and this returns the URL to load (rebuilt on the gateway
+ * host, without query or port), or null. <session id> is one path segment as agent-getway stores
+ * one (8-64 hex digits and dashes); https on the gateway host, no userinfo, no #fragment.
+ */
+export function topicSessionUrl(raw) {
+  if (classify(raw) !== 'gateway') return null;
+  const u = new URL(raw);
+  if (u.hash) return null;
+  const m = /^\/chat\/s\/([^/]+)\/?$/.exec(u.pathname);
+  if (!m) return null;
+  let id;
+  try { id = decodeURIComponent(m[1]); } catch { return null; }
+  return SESSION_ID.test(id) ? `https://${GATEWAY_HOST}/chat/s/${id}` : null;
 }
 
 /** The chat a launch's command line asks for (Windows and Linux hand the clicked link over as an argument), or null. */

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { argvTopic, classify, isGatewayDownload, openChatId, topicChatId } from '../src/navigation.js';
+import { argvTopic, classify, isGatewayDownload, openChatId, topicChatId, topicSessionUrl } from '../src/navigation.js';
 
 test('classify: the gateway loads, auth.f-proj.com is turned back, the rest goes out or nowhere', () => {
   assert.equal(classify('https://agent-getway.f-proj.com/#/chat'), 'gateway');
@@ -89,6 +89,41 @@ test('topicChatId: the #/chat route, the /chat/<id> path and getway-chat://chat/
     `com.fproj.getway://chat/${id}`,
     'nonsense',
   ]) assert.equal(topicChatId(u), null, u);
+});
+
+test('topicSessionUrl: https://agent-getway.f-proj.com/chat/s/<session id> (agent-getway#311); nothing else', () => {
+  const sid = '9465c5da-2c67-55c6-9d0c-51a22100dc9a';
+  const want = `https://agent-getway.f-proj.com/chat/s/${sid}`;
+  for (const u of [
+    want,
+    `${want}/`,
+    `${want}?from=agent`,
+    `https://AGENT-GETWAY.f-proj.com/chat/s/${sid}`,
+    `https://agent-getway.f-proj.com:443/chat/s/${sid}`,
+  ]) assert.equal(topicSessionUrl(u), want, u);
+  assert.equal(topicSessionUrl('https://agent-getway.f-proj.com/chat/s/DEADBEEF'), 'https://agent-getway.f-proj.com/chat/s/DEADBEEF');
+  assert.equal(topicSessionUrl('https://agent-getway.f-proj.com/chat/s/%61bcdef12'), 'https://agent-getway.f-proj.com/chat/s/abcdef12');
+  for (const u of [
+    `http://agent-getway.f-proj.com/chat/s/${sid}`,
+    `https://user:pw@agent-getway.f-proj.com/chat/s/${sid}`,
+    `https://evil.example/chat/s/${sid}`,
+    `https://agent-getway.f-proj.com.evil.example/chat/s/${sid}`,
+    `https://agent-getway.f-proj.com/chat/s/${sid}/more`,
+    `https://agent-getway.f-proj.com/chat/s/${sid}#/chat/0123456789abcdef01234567`,
+    `https://agent-getway.f-proj.com/x/chat/s/${sid}`,
+    'https://agent-getway.f-proj.com/chat/s/',
+    'https://agent-getway.f-proj.com/chat/s/abc', // shorter than 8
+    `https://agent-getway.f-proj.com/chat/s/${'a'.repeat(65)}`,
+    'https://agent-getway.f-proj.com/chat/s/not-a-session',
+    'https://agent-getway.f-proj.com/chat/s/abcdef12%2Fx',
+    'https://agent-getway.f-proj.com/chat/s/%zz',
+    'https://agent-getway.f-proj.com/chat/0123456789abcdef01234567',
+    `getway-chat://chat/s/${sid}`,
+    `getway-chat://s/${sid}`,
+    'nonsense',
+  ]) assert.equal(topicSessionUrl(u), null, u);
+  // A session link names no chat id: the app never guesses one.
+  assert.equal(topicChatId(want), null);
 });
 
 test('argvTopic: the first topic link on a command line', () => {
