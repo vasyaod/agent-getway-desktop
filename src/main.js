@@ -17,7 +17,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { CHAT_URL, COOKIE, COOKIE_DOMAIN, GATEWAY, POLL_MS, SCHEME, UA_MARKER } from './config.js';
-import { argvTopic, classify, isGatewayDownload, openChatId, topicChatId } from './navigation.js';
+import { argvTopic, classify, isGatewayDownload, openChatId, topicChatId, topicSessionUrl } from './navigation.js';
 import { liveRecord, redeem, revoke, startSignIn } from './oauth.js';
 import { getJson, poll } from './poller.js';
 import { readJson, writeJson } from './store.js';
@@ -178,6 +178,8 @@ function createWindow() {
     // signed in.
     const topic = topicChatId(url);
     if (topic) { openTopic(topic); return { action: 'deny' }; }
+    const sessionLink = topicSessionUrl(url);
+    if (sessionLink) { openSessionLink(sessionLink); return { action: 'deny' }; }
     const kind = classify(url);
     if (kind === 'download') wc.downloadURL(url);
     else if (kind === 'external' || kind === 'gateway') shell.openExternal(url);
@@ -206,6 +208,8 @@ function createWindow() {
 function guard(e, url) {
   // A topic link in its path form, or getway-chat://, loads as the chat's own route instead. The
   // #/chat/<id> form needs nothing: it is the route, and a same-page link to it stays in the page.
+  // Nor does /chat/s/<session id> (topicSessionUrl): it is a gateway page, so it loads here, and
+  // the server's 302 lands on the chat.
   const topic = String(url).includes('#') ? null : topicChatId(url);
   if (topic) {
     e.preventDefault();
@@ -248,6 +252,17 @@ function openTopic(chatId) {
   if (!win || win.isDestroyed()) return; // before the window exists: start() opens it
   showWindow();
   if (current) openChat(chatId);
+}
+
+/**
+ * A /chat/s/<session id> topic link from a chat message (issue #11): only the gateway knows its
+ * chat, so the window loads the link and the server's 302 to /#/chat/<id> lands on it (a 404 page
+ * if no chat talks in that session). Signed out there is no gateway page to click it in.
+ */
+function openSessionLink(url) {
+  if (!win || win.isDestroyed()) return;
+  showWindow();
+  if (current) win.loadURL(url).catch(() => {}); // did-fail-load handles it
 }
 
 /** The chat asked for is on screen: done with it. */
