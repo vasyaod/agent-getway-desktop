@@ -15,7 +15,7 @@
 //   'block'       everything else (file:, javascript:, data:, custom schemes): nothing happens.
 //
 // This mirrors the Android app's SignInGuardPlugin.java and its allowNavigation.
-import { AUTH_HOST, GATEWAY_HOST } from './config.js';
+import { AUTH_HOST, GATEWAY_HOST, SCHEME } from './config.js';
 
 const GATEWAY_FILE = /^\/api\/web\/chats\/[^/]+\/files\/[^/]+$/; // agent-getway agent_files.file_url
 
@@ -47,6 +47,36 @@ export function openChatId(raw) {
 }
 
 export const isChatId = (id) => typeof id === 'string' && CHAT_ID.test(id);
+
+/**
+ * The chat a Getway topic link opens (issue #9), or null. A topic link is one of:
+ *   https://agent-getway.f-proj.com/#/chat/<id>   the web chat's route today (HashRouter)
+ *   https://agent-getway.f-proj.com/chat/<id>     the path form for agent-getway#308: Android App
+ *                                                 Links match paths, never #fragments
+ *   getway-chat://chat/<id>                       this app's own scheme, which the OS hands to it
+ * with <id> a 24-hex chat id. Anything else, the gateway's other pages included, is not one.
+ */
+export function topicChatId(raw) {
+  const fromHash = openChatId(raw);
+  if (fromHash) return fromHash;
+  let u;
+  try { u = new URL(raw); } catch { return null; }
+  let m = null;
+  if (classify(raw) === 'gateway' && !u.hash) m = /^\/chat\/([0-9a-f]{24})\/?$/.exec(u.pathname);
+  else if (u.protocol === `${SCHEME}:` && u.hostname === 'chat' && !u.username && !u.password && !u.port) {
+    m = /^\/([0-9a-f]{24})\/?$/.exec(u.pathname);
+  }
+  return m ? m[1] : null;
+}
+
+/** The chat a launch's command line asks for (Windows and Linux hand the clicked link over as an argument), or null. */
+export function argvTopic(argv) {
+  for (const arg of argv || []) {
+    const id = typeof arg === 'string' ? topicChatId(arg) : null;
+    if (id) return id;
+  }
+  return null;
+}
 
 /**
  * A download the app saves: one from the gateway (a file the agent sent, or any other gateway

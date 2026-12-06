@@ -16,8 +16,8 @@ import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CHAT_URL, COOKIE, COOKIE_DOMAIN, GATEWAY, POLL_MS, UA_MARKER } from './config.js';
-import { classify, isGatewayDownload, openChatId } from './navigation.js';
+import { CHAT_URL, COOKIE, COOKIE_DOMAIN, GATEWAY, POLL_MS, SCHEME, UA_MARKER } from './config.js';
+import { argvTopic, classify, isGatewayDownload, openChatId, topicChatId } from './navigation.js';
 import { liveRecord, redeem, revoke, startSignIn } from './oauth.js';
 import { getJson, poll } from './poller.js';
 import { readJson, writeJson } from './store.js';
@@ -73,6 +73,9 @@ let status = { phase: 'idle', message: null, error: false };
 const notes = new Map(); // chat id -> its Notification: one per chat, kept from GC
 const savedNotes = new Set(); // "Downloaded" notifications, kept from GC until clicked or closed
 let replies = { primed: false, chats: {} };
+// The chat a topic link, a notification or a launch asked for, until it is on screen (issue #9).
+// It outlives a sign-in: signed out, the start page shows, and the chat opens once signed in.
+let wantChat = SMOKE ? null : argvTopic(process.argv);
 
 const unread = new Unread(showBadge);
 
@@ -81,7 +84,20 @@ app.setAppUserModelId('com.fproj.getway.desktop'); // Windows: notifications nee
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
-  app.on('second-instance', showWindow); // launching it again brings the window back
+  // Launching it again brings the window back; on Windows and Linux a clicked getway-chat:// link
+  // launches it again with the link as an argument.
+  app.on('second-instance', (_e, argv) => {
+    const id = argvTopic(argv);
+    if (id) openTopic(id);
+    else showWindow();
+  });
+  // macOS hands a clicked getway-chat:// link over here, also before the app is ready.
+  app.on('open-url', (e, url) => {
+    e.preventDefault();
+    const id = topicChatId(url);
+    if (id) openTopic(id);
+    else showWindow();
+  });
   app.on('activate', showWindow); // macOS: the dock icon
   app.on('before-quit', () => { quitting = true; if (pending) pending.cancel(); });
   app.on('will-quit', stopPolling);
@@ -95,6 +111,7 @@ async function start() {
   guardPermissions(ses);
   saveDownloads(ses);
   ipc();
+  if (!SMOKE) registerScheme();
   createWindow();
   createTray();
   replies = readJson(dataFile('replies.json'), replies);
@@ -155,8 +172,12 @@ function createWindow() {
 
   const wc = win.webContents;
   wc.setWindowOpenHandler(({ url }) => {
-    // New windows never open in the app: other sites, and the gateway's own target=_blank links,
-    // go to the system browser. A file the agent sent is downloaded here, signed in.
+    // New windows never open in the app: a topic link (the chat renders message links
+    // target=_blank) switches the window to that chat; other sites, and the gateway's other
+    // target=_blank links, go to the system browser. A file the agent sent is downloaded here,
+    // signed in.
+    const topic = topicChatId(url);
+    if (topic) { openTopic(topic); return { action: 'deny' }; }
     const kind = classify(url);
     if (kind === 'download') wc.downloadURL(url);
     else if (kind === 'external' || kind === 'gateway') shell.openExternal(url);
@@ -169,8 +190,8 @@ function createWindow() {
   wc.on('did-finish-load', () => mark('did-finish-load', wc.getURL()));
   wc.on('did-stop-loading', () => mark('did-stop-loading'));
   wc.on('render-process-gone', (_e, d) => mark(`render-process-gone ${d?.reason}`));
-  wc.on('did-navigate', () => readOnScreen());
-  wc.on('did-navigate-in-page', (_e, _url, isMainFrame) => { if (isMainFrame) readOnScreen(); });
+  wc.on('did-navigate', () => { landed(); readOnScreen(); });
+  wc.on('did-navigate-in-page', (_e, _url, isMainFrame) => { if (isMainFrame) { landed(); readOnScreen(); } });
   wc.on('did-fail-load', (_e, code, _desc, url, isMainFrame) => {
     if (isMainFrame) mark(`did-fail-load ${code}`, url);
     // -3 ERR_ABORTED is our own guard cancelling a load.
@@ -183,6 +204,14 @@ function createWindow() {
 
 /** What happens to a navigation or redirect the page starts (navigation.js). */
 function guard(e, url) {
+  // A topic link in its path form, or getway-chat://, loads as the chat's own route instead. The
+  // #/chat/<id> form needs nothing: it is the route, and a same-page link to it stays in the page.
+  const topic = String(url).includes('#') ? null : topicChatId(url);
+  if (topic) {
+    e.preventDefault();
+    setImmediate(() => openTopic(topic)); // not on this stack, as below
+    return;
+  }
   const kind = classify(url);
   if (kind === 'gateway') return;
   e.preventDefault();
@@ -204,8 +233,42 @@ function showWindow() {
   win.focus();
 }
 
+/** The window on `chatId`, or on the chat still asked for (wantChat), or on the chat list. */
 function openChat(chatId) {
-  win.loadURL(chatId ? `${CHAT_URL}/${chatId}` : CHAT_URL).catch(() => {}); // did-fail-load handles it
+  if (chatId) wantChat = chatId;
+  win.loadURL(wantChat ? `${CHAT_URL}/${wantChat}` : CHAT_URL).catch(() => {}); // did-fail-load handles it
+}
+
+/**
+ * A topic link, from a chat message or from outside the app: the window comes up on that chat.
+ * Signed out, it stays on the start page and the chat opens after Sign in (signIn → openChat).
+ */
+function openTopic(chatId) {
+  wantChat = chatId;
+  if (!win || win.isDestroyed()) return; // before the window exists: start() opens it
+  showWindow();
+  if (current) openChat(chatId);
+}
+
+/** The chat asked for is on screen: done with it. */
+function landed() {
+  if (wantChat && openChatId(win.webContents.getURL()) === wantChat) wantChat = null;
+}
+
+/**
+ * Asks the OS to hand getway-chat:// links to this app. macOS reads the scheme from Info.plist
+ * (package.json build.protocols) and Linux from the deb's .desktop file; on Windows this call is
+ * what registers it, per user (HKCU\Software\Classes), at every launch. From `npm start` the
+ * link is passed to this same Electron with the app's path.
+ */
+function registerScheme() {
+  try {
+    if (process.defaultApp && process.argv[1]) {
+      app.setAsDefaultProtocolClient(SCHEME, process.execPath, [path.resolve(process.argv[1])]);
+    } else {
+      app.setAsDefaultProtocolClient(SCHEME);
+    }
+  } catch { /* no scheme handler: topic links still work inside the app */ }
 }
 
 function showStart(next) {
@@ -359,7 +422,7 @@ async function endSession(kind) {
   try {
     await atMost(clearCookie(), 5_000);
     mark('cookie cleared');
-    if (kind === 'signed_out') await revoke(token); // only this app's token; 10 s at most
+    if (kind === 'signed_out') { wantChat = null; await revoke(token); } // only this app's token; 10 s at most
     resetReplies();
     unread.clear();
     for (const note of notes.values()) note.close();

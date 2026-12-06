@@ -31,6 +31,12 @@
       "output": "dist"
     },
     "publish": null,
+    "protocols": [
+      {
+        "name": "Getway Chat topic link",
+        "schemes": ["getway-chat"]
+      }
+    ],
     "mac": {
       "category": "public.app-category.productivity",
       "icon": "build/icon.icns",
