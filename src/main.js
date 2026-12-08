@@ -796,12 +796,12 @@ async function smokeClipboard() {
     ? new Response('<!doctype html><title>copy link</title><button>Copy link</button>', { headers: { 'content-type': 'text/html' } })
     : net.fetch(req, { bypassCustomProtocolHandlers: true })));
   try {
-    clipboard.writeText('');
+    await clipboard.writeText(''); // Electron 45: the clipboard module is async (Promises)
     await win.loadURL(SMOKE_COPY_PAGE);
     showWindow();
     win.webContents.focus();
     Object.assign(out, await win.webContents.executeJavaScript(`${COPY_TEXT}(${JSON.stringify(SMOKE_COPY_LINK)})`, true));
-    out.pasted = clipboard.readText();
+    out.pasted = await clipboard.readText();
     out.ok = out.pasted === SMOKE_COPY_LINK;
   } catch (e) {
     out.error = String(e && e.message);

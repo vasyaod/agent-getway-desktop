@@ -271,9 +271,10 @@ export const shell = {
 
 export const systemPreferences = { askForMediaAccess: async () => true };
 
+// Electron 45's clipboard is async: writeText and readText return Promises.
 export const clipboard = {
-  writeText: (t) => { fake.clipboard = t; },
-  readText: () => fake.clipboard,
+  writeText: async (t) => { fake.clipboard = t; },
+  readText: async () => fake.clipboard,
 };
 
 /** net.request: answers with fake.netAnswer (see reset()). net.fetch: records, answers 204. */
