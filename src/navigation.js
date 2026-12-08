@@ -90,11 +90,100 @@ export function topicSessionUrl(raw) {
   return SESSION_ID.test(id) ? `https://${GATEWAY_HOST}/chat/s/${id}` : null;
 }
 
-/** The chat a launch's command line asks for (Windows and Linux hand the clicked link over as an argument), or null. */
+// A message's or an agent file's id (agent-getway webchat/links.py ITEM_ID, ui/src/chatLink.js ITEM_ID_RE).
+const ITEM_ID = /^[0-9A-Za-z_-]{1,64}$/;
+
+/** One path segment, percent-decoded, or null if it does not decode. */
+function decoded(seg) {
+  try { return decodeURIComponent(seg); } catch { return null; }
+}
+
+/**
+ * The attachment part after /m/<message id> (`/image/<n>`, `/voice`, `/file/<id>`, already split
+ * into segments), as [path tail, the page's `a=` value]; ['', ''] for none; null for anything else.
+ */
+function attachmentOf(segs) {
+  if (segs.length === 0) return ['', ''];
+  const [part, key] = segs.map(decoded);
+  if (segs.length === 1 && part === 'voice') return ['/voice', 'voice'];
+  if (segs.length !== 2) return null;
+  if (part === 'image' && /^\d{1,4}$/.test(key || '')) {
+    const n = String(Number(key));
+    return [`/image/${n}`, `image:${n}`];
+  }
+  if (part === 'file' && ITEM_ID.test(key || '')) return [`/file/${key}`, `file:${key}`];
+  return null;
+}
+
+/** The page's `a=` value (`image:<n>`, `voice`, `file:<id>`) back into a path tail, or null. */
+function attachmentParam(value) {
+  if (value === 'voice') return attachmentOf(['voice']);
+  const m = /^(image|file):([^:]+)$/.exec(value || '');
+  return m ? attachmentOf([m[1], m[2]]) : null;
+}
+
+/**
+ * A link to one message of a chat, or to one attachment of it (agent-getway#316), as
+ * {chatId, url}: the chat it is in and the URL the window loads for it; or null. The forms:
+ *   https://agent-getway.f-proj.com/chat/<chat id>/m/<message id>            the message
+ *     …/image/<n>   image n the operator sent;   …/voice   their recording;
+ *     …/file/<id>   a file the agent sent
+ *   getway-chat://chat/<chat id>/m/<message id>[…]   the same, through this app's own scheme
+ *   https://agent-getway.f-proj.com/#/chat/<chat id>?m=<message id>[&a=image:<n>|voice|file:<id>]
+ *                                    the web chat's route for it, which the gateway 302s the path to
+ * The path forms load as the path on the gateway (the server answers with that route: links.py
+ * message_app_path), the route form as the route with its ?m=&a= query. Both are rebuilt from the
+ * checked parts on the gateway host (no port, userinfo or other query), like topicSessionUrl.
+ * <chat id> is 24 hex, a message or file id [0-9A-Za-z_-]{1,64}, <n> 1-4 digits. Anything else
+ * under /chat/ is not one: an unknown or extra segment, or an `a=` the page would not open, which
+ * keeps only the message.
+ */
+export function messageLink(raw) {
+  let u;
+  try { u = new URL(raw); } catch { return null; }
+  const kind = classify(raw);
+  if (kind === 'gateway' && u.hash) {
+    const m = /^#\/chat\/([0-9a-f]{24})\?([^#]*)$/.exec(u.hash);
+    if (!m || u.pathname !== '/') return null;
+    const q = new URLSearchParams(m[2]);
+    const messageId = q.get('m');
+    if (!messageId || !ITEM_ID.test(messageId)) return null;
+    const query = new URLSearchParams({ m: messageId });
+    const a = q.has('a') ? attachmentParam(q.get('a')) : null;
+    if (a) query.set('a', a[1]);
+    return { chatId: m[1], url: `https://${GATEWAY_HOST}/#/chat/${m[1]}?${query}` };
+  }
+  let rest;
+  if (kind === 'gateway') {
+    if (!u.pathname.startsWith('/chat/')) return null;
+    rest = u.pathname.slice('/chat/'.length);
+  } else if (u.protocol === `${SCHEME}:` && u.hostname === 'chat' && !u.username && !u.password && !u.port && !u.hash) {
+    rest = u.pathname.slice(1);
+  } else {
+    return null;
+  }
+  const segs = rest.replace(/\/$/, '').split('/');
+  if (segs.length < 3 || segs[1] !== 'm') return null;
+  const [chatId, , msg, ...tail] = segs;
+  const messageId = decoded(msg);
+  if (!CHAT_ID.test(chatId) || !ITEM_ID.test(messageId || '')) return null;
+  const a = attachmentOf(tail);
+  if (!a) return null;
+  return { chatId, url: `https://${GATEWAY_HOST}/chat/${chatId}/m/${messageId}${a[0]}` };
+}
+
+/**
+ * What a launch's command line asks for (Windows and Linux hand the clicked link over as an
+ * argument): the first topic or message link on it, as {chatId, url}, url being the message
+ * link's (messageLink) or null for a chat; or null.
+ */
 export function argvTopic(argv) {
   for (const arg of argv || []) {
-    const id = typeof arg === 'string' ? topicChatId(arg) : null;
-    if (id) return id;
+    if (typeof arg !== 'string') continue;
+    const msg = messageLink(arg);
+    if (msg) return msg;
+    const id = topicChatId(arg);
+    if (id) return { chatId: id, url: null };
   }
   return null;
 }

@@ -2,7 +2,8 @@
 # Launches the packaged app on this runner in its smoke mode (src/main.js smoke()) and checks
 # what it reports: the window and start page with its bridge, the tray and its icons (templates
 # on macOS), the Dock badge (macOS), the UA marker, the chat's inline media kinds (ci/media's PNG,
-# MP4 and WebM shown and played in the window), and the sign-in guard turning a signed-out visit to
+# MP4 and WebM shown and played in the window), "Copy link" from a gateway page putting the link on
+# the OS clipboard (agent-getway#316), and the sign-in guard turning a signed-out visit to
 # agent-getway.f-proj.com back to the start page.
 # The app runs on a throwaway profile and exits by itself: in seconds, or, while the gateway
 # answers 5xx or cannot be reached (agent-getway's Recreate rollout), after retrying it for up

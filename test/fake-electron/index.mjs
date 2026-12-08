@@ -39,6 +39,12 @@ export function reset({ userData, cookies = [], focused = true } = {}) {
     netAnswer: { redirect: [302, 'https://auth.f-proj.com/login?rd=x'] },
     pageJs: { 'document.title': 'Getway Chat', 'typeof window.getway': 'object' }, // executeJavaScript
     pageScript: null, // (code, url) => any other executeJavaScript's answer; null without it
+    // The smoke's "Copy link" page (main.js COPY_TEXT): (value, url, userGesture) => its answer.
+    // By default the copy works: the value lands on `clipboard`.
+    copyScript: null,
+    clipboard: 'left over',
+    protocolHandlers: {}, // session.defaultSession.protocol.handle
+    netFetches: [], // net.fetch: [url, options]
   });
 }
 reset();
@@ -65,12 +71,20 @@ export const app = {
 class WebContents extends EventEmitter {
   constructor() { super(); this.url = ''; this.sent = []; this.loads = []; }
   setWindowOpenHandler(fn) { this.openHandler = fn; }
+  focus() { this.focused = true; }
   downloadURL(url) { fake.downloads.push(url); }
   send(channel, data) { this.sent.push([channel, data]); }
   getURL() { return this.url; }
   isLoading() { return !!this.pending; }
-  async executeJavaScript(code) {
+  async executeJavaScript(code, userGesture) {
     if (code in fake.pageJs) return fake.pageJs[code];
+    const copy = /navigator\.clipboard\.writeText[\s\S]*\}\)\(("(?:[^"\\]|\\.)*")\)$/.exec(code);
+    if (copy) {
+      const value = JSON.parse(copy[1]);
+      if (fake.copyScript) return fake.copyScript(value, this.url, userGesture);
+      fake.clipboard = value;
+      return { focused: true, api: 'clipboard.writeText' };
+    }
     return fake.pageScript ? fake.pageScript(code, this.url) : null;
   }
   /** A page-initiated navigation: returns true if main.js let it through. */
@@ -237,6 +251,10 @@ export const session = {
     setUserAgent: (ua) => { fake.userAgent = ua; },
     setPermissionCheckHandler: (fn) => { fake.permissionCheck = fn; },
     setPermissionRequestHandler: (fn) => { fake.permissionRequest = fn; },
+    protocol: {
+      handle: (scheme, fn) => { fake.protocolHandlers[scheme] = fn; },
+      unhandle: (scheme) => { delete fake.protocolHandlers[scheme]; },
+    },
     cookies: {
       get: async ({ url, name }) => fake.cookies.filter((c) => cookieMatches(c, url, name)),
       set: async (c) => { fake.cookies = fake.cookies.filter((o) => o.name !== c.name); fake.cookies.push(c); },
@@ -253,8 +271,14 @@ export const shell = {
 
 export const systemPreferences = { askForMediaAccess: async () => true };
 
-/** net.request: answers with fake.netAnswer (see reset()). */
+export const clipboard = {
+  writeText: (t) => { fake.clipboard = t; },
+  readText: () => fake.clipboard,
+};
+
+/** net.request: answers with fake.netAnswer (see reset()). net.fetch: records, answers 204. */
 export const net = {
+  fetch: async (req, opts) => { fake.netFetches.push([req.url, opts]); return new Response(null, { status: 204 }); },
   request(opts) {
     const req = new EventEmitter();
     fake.netRequests = [...(fake.netRequests || []), opts];
@@ -275,4 +299,4 @@ export const net = {
   },
 };
 
-export default { app, BrowserWindow, Tray, Menu, Notification, ipcMain, nativeImage, net, screen, session, shell, systemPreferences };
+export default { app, BrowserWindow, Tray, Menu, Notification, clipboard, ipcMain, nativeImage, net, screen, session, shell, systemPreferences };
