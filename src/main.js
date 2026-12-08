@@ -10,14 +10,14 @@
 // Chromium persists (encrypted with the OS keychain where there is one) across restarts. The
 // gateway's SSO reads that cookie like any browser session; the reply watcher reads it back here
 // and sends it as `Authorization: Bearer`. No page can read it and it is never logged.
-import { app, BrowserWindow, Menu, Notification, Tray, ipcMain, nativeImage, net, screen, session, shell, systemPreferences } from 'electron';
+import { app, BrowserWindow, Menu, Notification, Tray, clipboard, ipcMain, nativeImage, net, screen, session, shell, systemPreferences } from 'electron';
 import { readFile } from 'node:fs/promises';
 import http from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CHAT_URL, COOKIE, COOKIE_DOMAIN, GATEWAY, POLL_MS, SCHEME, UA_MARKER } from './config.js';
-import { argvTopic, classify, isGatewayDownload, openChatId, topicChatId, topicSessionUrl } from './navigation.js';
+import { CHAT_URL, COOKIE, COOKIE_DOMAIN, GATEWAY, GATEWAY_HOST, POLL_MS, SCHEME, UA_MARKER } from './config.js';
+import { argvTopic, classify, isGatewayDownload, messageLink, openChatId, topicChatId, topicSessionUrl } from './navigation.js';
 import { liveRecord, redeem, revoke, startSignIn } from './oauth.js';
 import { getJson, poll } from './poller.js';
 import { readJson, writeJson } from './store.js';
@@ -40,6 +40,9 @@ const SMOKE_BACKOFF_MS = Number(process.env.GETWAY_CHAT_SMOKE_BACKOFF_MS) || 5_0
 // GETWAY_CHAT_SMOKE_MEDIA=<dir> (ci/media): the smoke also shows an image and plays an MP4 and a
 // WebM in the window, the kinds the chat shows inline (smokeMedia()).
 const SMOKE_MEDIA = process.env.GETWAY_CHAT_SMOKE_MEDIA || '';
+// How long the smoke's "Copy link" check waits for the page's copy to show on the OS clipboard
+// (smokeClipboard()). Tests shorten it.
+const SMOKE_CLIPBOARD_MS = Number(process.env.GETWAY_CHAT_SMOKE_CLIPBOARD_MS) || 5_000;
 if (SMOKE) app.setPath('userData', path.join(tmpdir(), `getway-chat-smoke-${process.pid}`));
 
 // Smoke only: what the window and the guard did since the gateway load started, so a red run
@@ -75,7 +78,11 @@ const savedNotes = new Set(); // "Downloaded" notifications, kept from GC until 
 let replies = { primed: false, chats: {} };
 // The chat a topic link, a notification or a launch asked for, until it is on screen (issue #9).
 // It outlives a sign-in: signed out, the start page shows, and the chat opens once signed in.
-let wantChat = SMOKE ? null : argvTopic(process.argv);
+// wantLink: the message link (navigation.js messageLink) it was asked for by, loaded instead of
+// the chat's route so the page lands on that message (agent-getway#316); null for a chat.
+const launchLink = SMOKE ? null : argvTopic(process.argv);
+let wantChat = launchLink?.chatId ?? null;
+let wantLink = launchLink?.url ?? null;
 
 const unread = new Unread(showBadge);
 
@@ -87,15 +94,17 @@ if (!app.requestSingleInstanceLock()) {
   // Launching it again brings the window back; on Windows and Linux a clicked getway-chat:// link
   // launches it again with the link as an argument.
   app.on('second-instance', (_e, argv) => {
-    const id = argvTopic(argv);
-    if (id) openTopic(id);
+    const link = argvTopic(argv);
+    if (link) openTopic(link.chatId, link.url);
     else showWindow();
   });
   // macOS hands a clicked getway-chat:// link over here, also before the app is ready.
   app.on('open-url', (e, url) => {
     e.preventDefault();
-    const id = topicChatId(url);
-    if (id) openTopic(id);
+    const msg = messageLink(url);
+    const id = msg ? null : topicChatId(url);
+    if (msg) openTopic(msg.chatId, msg.url);
+    else if (id) openTopic(id);
     else showWindow();
   });
   app.on('activate', showWindow); // macOS: the dock icon
@@ -173,9 +182,11 @@ function createWindow() {
   const wc = win.webContents;
   wc.setWindowOpenHandler(({ url }) => {
     // New windows never open in the app: a topic link (the chat renders message links
-    // target=_blank) switches the window to that chat; other sites, and the gateway's other
-    // target=_blank links, go to the system browser. A file the agent sent is downloaded here,
-    // signed in.
+    // target=_blank) switches the window to that chat, a link to a message or an attachment
+    // (agent-getway#316) to that message; other sites, and the gateway's other target=_blank
+    // links, go to the system browser. A file the agent sent is downloaded here, signed in.
+    const msg = messageLink(url);
+    if (msg) { openTopic(msg.chatId, msg.url); return { action: 'deny' }; }
     const topic = topicChatId(url);
     if (topic) { openTopic(topic); return { action: 'deny' }; }
     const sessionLink = topicSessionUrl(url);
@@ -208,8 +219,15 @@ function createWindow() {
 function guard(e, url) {
   // A topic link in its path form, or getway-chat://, loads as the chat's own route instead. The
   // #/chat/<id> form needs nothing: it is the route, and a same-page link to it stays in the page.
-  // Nor does /chat/s/<session id> (topicSessionUrl): it is a gateway page, so it loads here, and
-  // the server's 302 lands on the chat.
+  // Nor does /chat/s/<session id> (topicSessionUrl), nor a message link on the gateway
+  // (messageLink, agent-getway#316): gateway pages, so they load here, and the server's 302 lands
+  // on the chat. getway-chat://chat/<id>/m/<message> loads as that message's gateway link.
+  const msg = classify(url) === 'gateway' ? null : messageLink(url);
+  if (msg) {
+    e.preventDefault();
+    setImmediate(() => openTopic(msg.chatId, msg.url));
+    return;
+  }
   const topic = String(url).includes('#') ? null : topicChatId(url);
   if (topic) {
     e.preventDefault();
@@ -237,21 +255,28 @@ function showWindow() {
   win.focus();
 }
 
-/** The window on `chatId`, or on the chat still asked for (wantChat), or on the chat list. */
+/**
+ * The window on `chatId`, or on the chat still asked for (wantChat: by its message link, wantLink,
+ * if it was one), or on the chat list.
+ */
 function openChat(chatId) {
-  if (chatId) wantChat = chatId;
-  win.loadURL(wantChat ? `${CHAT_URL}/${wantChat}` : CHAT_URL).catch(() => {}); // did-fail-load handles it
+  if (chatId) { wantChat = chatId; wantLink = null; }
+  const url = wantLink || (wantChat ? `${CHAT_URL}/${wantChat}` : CHAT_URL);
+  win.loadURL(url).catch(() => {}); // did-fail-load handles it
 }
 
 /**
- * A topic link, from a chat message or from outside the app: the window comes up on that chat.
- * Signed out, it stays on the start page and the chat opens after Sign in (signIn → openChat).
+ * A topic link, from a chat message or from outside the app: the window comes up on that chat;
+ * a message link (`link`, navigation.js messageLink) on that message, the gateway marking it and
+ * opening its photo or video. Signed out, it stays on the start page and the chat opens after
+ * Sign in (signIn → openChat).
  */
-function openTopic(chatId) {
+function openTopic(chatId, link = null) {
   wantChat = chatId;
+  wantLink = link;
   if (!win || win.isDestroyed()) return; // before the window exists: start() opens it
   showWindow();
-  if (current) openChat(chatId);
+  if (current) openChat(null);
 }
 
 /**
@@ -267,7 +292,9 @@ function openSessionLink(url) {
 
 /** The chat asked for is on screen: done with it. */
 function landed() {
-  if (wantChat && openChatId(win.webContents.getURL()) === wantChat) wantChat = null;
+  const here = win.webContents.getURL();
+  // A message link the gateway did not redirect (a 404 page: no such chat) is done with too.
+  if (wantChat && (openChatId(here) === wantChat || (wantLink && here === wantLink))) { wantChat = null; wantLink = null; }
 }
 
 /**
@@ -437,7 +464,7 @@ async function endSession(kind) {
   try {
     await atMost(clearCookie(), 5_000);
     mark('cookie cleared');
-    if (kind === 'signed_out') { wantChat = null; await revoke(token); } // only this app's token; 10 s at most
+    if (kind === 'signed_out') { wantChat = null; wantLink = null; await revoke(token); } // only this app's token; 10 s at most
     resetReplies();
     unread.clear();
     for (const note of notes.values()) note.close();
@@ -579,7 +606,8 @@ function savedNote(title, body, file) {
 
 /**
  * CI's launch check on every OS: the packaged app starts, its window shows the start page with
- * the bridge, the tray icon exists, and the gateway, opened signed out, is turned back to the
+ * the bridge, the tray icon exists, a gateway page's "Copy link" reaches the OS clipboard
+ * (smokeClipboard), and the gateway, opened signed out, is turned back to the
  * start page by the sign-in guard (a real round trip to agent-getway.f-proj.com, whose SSO
  * redirects to auth.f-proj.com/login). Writes the result as JSON and exits 0 only if all held.
  *
@@ -660,6 +688,8 @@ function smoke(file) {
       result.step = 'media';
       result.media = await smokeMedia(SMOKE_MEDIA);
     }
+    result.step = 'clipboard';
+    result.clipboard = await smokeClipboard();
     result.step = 'gateway guard';
     result.attempts = [];
     const t0 = Date.now();
@@ -684,7 +714,8 @@ function smoke(file) {
     result.guard = lastGuard;
     result.trace = trace;
     result.ok = result.title === 'Getway Chat' && result.bridge === 'object'
-      && result.ua_marker && result.guard === 'expired' && (!SMOKE_MEDIA || result.media?.ok === true) && (process.platform !== 'darwin' || result.dock_badge === 2)
+      && result.ua_marker && result.guard === 'expired' && (!SMOKE_MEDIA || result.media?.ok === true)
+      && result.clipboard?.ok === true && (process.platform !== 'darwin' || result.dock_badge === 2)
       && result.tray_icons.every((i) => !i.empty && i.size.width === 16 && i.template === (process.platform === 'darwin'));
     if (result.ok || !result.gave_up_after_ms) result.step = 'done';
     clearTimeout(timer);
@@ -749,6 +780,77 @@ const MEDIA_CHECK = `(async () => {
   const webm = await play(document.getElementById('webm'));
   return { ok: image.ok && mp4.ok && webm.ok, image, mp4, webm };
 })()`;
+
+/**
+ * "Copy link" in the window (agent-getway#316): the gateway page puts a message's https link on
+ * the clipboard as its ui/src/copyLink.jsx copyText does, navigator.clipboard.writeText and, if
+ * that throws, the selection copy, in answer to a click (a user gesture), from the gateway's own
+ * origin, the only one guardPermissions lets use the clipboard. No signed-in gateway in CI, so
+ * this session serves one page at a gateway URL itself (every other https request passes through
+ * untouched) and stops as soon as the copy is done; the window goes back to the start page.
+ * Passes when the OS clipboard holds the link within SMOKE_CLIPBOARD_MS.
+ */
+const SMOKE_COPY_PAGE = `https://${GATEWAY_HOST}/__getway-chat-smoke/copy-link`;
+const SMOKE_COPY_LINK = `https://${GATEWAY_HOST}/chat/0123456789abcdef01234567/m/65f0c1d2e3f4a5b6c7d8e9f0/image/0`;
+async function smokeClipboard() {
+  const ses = session.defaultSession;
+  const out = { ok: false, link: SMOKE_COPY_LINK };
+  ses.protocol.handle('https', (req) => (req.url === SMOKE_COPY_PAGE
+    ? new Response('<!doctype html><title>copy link</title><button>Copy link</button>', { headers: { 'content-type': 'text/html' } })
+    : net.fetch(req, { bypassCustomProtocolHandlers: true })));
+  try {
+    await clipboard.writeText(''); // Electron 45: the clipboard module is async (Promises)
+    await win.loadURL(SMOKE_COPY_PAGE);
+    showWindow();
+    win.webContents.focus();
+    Object.assign(out, await win.webContents.executeJavaScript(`${COPY_TEXT}(${JSON.stringify(SMOKE_COPY_LINK)})`, true));
+    // The page's navigator.clipboard.writeText resolves in the renderer once it has SENT the text
+    // to the browser process, not once the OS clipboard holds it, so the first read can come too
+    // early (macOS CI read "" right after a resolved writeText). A copy the page says it made is
+    // read again every 100 ms until the link is there or SMOKE_CLIPBOARD_MS has passed.
+    const until = Date.now() + (out.api ? SMOKE_CLIPBOARD_MS : 0);
+    out.reads = 0;
+    for (;;) {
+      out.pasted = await clipboard.readText();
+      out.reads++;
+      if (out.pasted === SMOKE_COPY_LINK || Date.now() >= until) break;
+      await new Promise((r) => { setTimeout(r, 100); });
+    }
+    out.ok = out.pasted === SMOKE_COPY_LINK;
+    if (!out.ok && clipboard.read) { // what the clipboard holds instead, for a red run's report
+      out.types = (await clipboard.read().catch((e) => [{ types: [String(e && e.message)] }]))
+        .map((item) => item && item.types);
+    }
+  } catch (e) {
+    out.error = String(e && e.message);
+  } finally {
+    ses.protocol.unhandle('https');
+  }
+  await win.loadFile(START).catch(() => {}); // the gateway step starts from the start page, as without it
+  return out;
+}
+
+// Runs in the copy page: agent-getway ui/src/copyLink.jsx copyText, saying which way it copied.
+const COPY_TEXT = `(async (value) => {
+  const r = { focused: document.hasFocus(), api: null };
+  try {
+    await navigator.clipboard.writeText(value);
+    r.api = 'clipboard.writeText';
+    return r;
+  } catch (e) { r.writeText_error = String(e); }
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = value;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    if (document.execCommand('copy')) r.api = 'execCommand';
+    document.body.removeChild(ta);
+  } catch (e) { r.execCommand_error = String(e); }
+  return r;
+})`;
 
 /** A probe answer that means the gateway is down right now (not an answer about the app). */
 function gatewayDown(answer) {

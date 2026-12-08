@@ -86,8 +86,26 @@ A topic link points to one Getway chat (agent-getway#308). Agents can hand you o
 | `https://agent-getway.f-proj.com/chat/s/<session id>` | the session form, live since agent-getway#311. This is what an agent hands back after a search: the swarm session id (8 to 64 hex digits and dashes) of the chat's conversation. Only the gateway knows which chat that is; it redirects to `#/chat/<id>`, or shows a "Chat not found" page |
 | `getway-chat://chat/<id>` | this app's own scheme. It takes a chat id only, never a session id |
 
+**Message and attachment links** (agent-getway#316) go one level deeper: to one message of a chat,
+or to one attachment of it. **Copy link** on a message, a photo, a video, a voice message or a
+file puts one on the clipboard (`src/navigation.js` `messageLink`):
+
+| Link | Points to |
+|---|---|
+| `https://agent-getway.f-proj.com/chat/<id>/m/<message id>` | the message |
+| `…/m/<message id>/image/<n>` | image `n` you sent with it (a photo or a video) |
+| `…/m/<message id>/voice` | your recording |
+| `…/m/<message id>/file/<file id>` | a file the agent sent |
+| `https://agent-getway.f-proj.com/#/chat/<id>?m=<message id>&a=<image:n\|voice\|file:id>` | the same, once opened: the gateway redirects the path to it |
+| `getway-chat://chat/<id>/m/<message id>[/image/<n>\|/voice\|/file/<file id>]` | the same, through this app's scheme |
+
+The app opens the gateway's own link. The gateway scrolls to the message, marks it, and for a
+photo or video opens the viewer. The `#/chat/…?m=&a=` form keeps its query. Anything else under
+`/chat/` is not a link the app takes over.
+
 **Inside the app (macOS, Windows, Linux):** clicking a topic link in a chat message switches the
-window to that chat. A middle click or a Ctrl/Cmd/Shift click does the same. It never opens the
+window to that chat, and a message link switches it to that message. A middle click or a
+Ctrl/Cmd/Shift click does the same. It never opens the
 system browser. Other links behave as before.
 
 **From outside the app** (Telegram, email, a browser, a terminal):
@@ -115,8 +133,9 @@ does not make custom schemes clickable, so on the desktop such a link comes from
 shortcut or a terminal, e.g. `open getway-chat://chat/<id>` (macOS),
 `start getway-chat://chat/<id>` (Windows) or `xdg-open getway-chat://chat/<id>` (Linux).
 
-When the app is already running, the link brings its window to the front on that chat. When it
-isn't, the link starts it on that chat. **Signed out**, the app shows **Sign in**, and the chat
+When the app is already running, the link brings its window to the front on that chat (or
+message). When it isn't, the link starts it on that chat. Windows and Linux also pass an `https`
+topic or message link given on the app's command line to the app. **Signed out**, the app shows **Sign in**, and the chat
 opens after you sign in. The same happens when the sign-in turns out to have ended while the chat
 was loading. Signing out forgets the chat.
 

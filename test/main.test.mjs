@@ -401,6 +401,83 @@ test('Sign out forgets a topic link still waiting', async () => {
   quit();
 });
 
+const M = '65f0c1d2e3f4a5b6c7d8e9f0';
+const GW = 'https://agent-getway.f-proj.com';
+
+test('a message or attachment link (agent-getway#316) loads its gateway link, from outside the app and from a chat', async () => {
+  net();
+  const win = await launch({ cookies: [liveCookie()] });
+  const wc = win.webContents;
+  // Windows and Linux: the link on the command line of a second launch.
+  win.visible = false;
+  fake.appEvents.emit('second-instance', {}, ['GetwayChat.exe', `${GW}/chat/${A}/m/${M}/image/1`], '/');
+  assert.equal(win.visible, true);
+  assert.equal(wc.url, `${GW}/chat/${A}/m/${M}/image/1`, 'the path itself: the gateway 302s it to the route');
+  // macOS: getway-chat:// through open-url, as the same gateway link.
+  fake.appEvents.emit('open-url', { preventDefault() {} }, `getway-chat://chat/${B}/m/${M}/voice`);
+  assert.equal(wc.url, `${GW}/chat/${B}/m/${M}/voice`);
+  // A target=_blank or middle click in a chat: the path form, and the opened route with its query.
+  assert.deepEqual(wc.openHandler({ url: `${GW}/chat/${A}/m/${M}/file/${M}?x=1` }), { action: 'deny' });
+  assert.equal(wc.url, `${GW}/chat/${A}/m/${M}/file/${M}`, 'rebuilt from its checked parts, no query');
+  assert.deepEqual(wc.openHandler({ url: `${GW}/#/chat/${B}?m=${M}&a=image%3A0` }), { action: 'deny' });
+  assert.equal(wc.url, `${GW}/#/chat/${B}?m=${M}&a=image%3A0`, 'the route keeps ?m=&a=');
+  // A plain click on a getway-chat:// message link: the gateway link loads instead.
+  assert.equal(wc.navigate(`getway-chat://chat/${A}/m/${M}`), false);
+  await tick();
+  assert.equal(wc.url, `${GW}/chat/${A}/m/${M}`);
+  // A plain click on the gateway's own message link loads as it is (the server answers it).
+  assert.equal(wc.navigate(`${GW}/chat/${B}/m/${M}/voice`), true);
+  assert.equal(wc.url, `${GW}/chat/${B}/m/${M}/voice`);
+  // Anything else under /chat/ is not a message link: it is the gateway's (system browser, as before).
+  wc.openHandler({ url: `${GW}/chat/${A}/m/${M}/bogus` });
+  assert.deepEqual(fake.opened, [`${GW}/chat/${A}/m/${M}/bogus`]);
+  quit();
+});
+
+test('a launch by a message link opens on that message', async (t) => {
+  const argv = process.argv;
+  t.after(() => { process.argv = argv; });
+  process.argv = [...argv, `${GW}/#/chat/${A}?m=${M}&a=voice`];
+  net();
+  const win = await launch({ cookies: [liveCookie()] });
+  assert.equal(win.webContents.url, `${GW}/#/chat/${A}?m=${M}&a=voice`);
+  quit();
+});
+
+test('signed out, a message link opens on its message after Sign in; on screen, it is done with', async () => {
+  net();
+  const win = await launch();
+  const link = `${GW}/chat/${A}/m/${M}/image/2`;
+  fake.redirects[link] = `${GW}/#/chat/${A}?m=${M}&a=image%3A2`; // the gateway's 302
+  const started = [];
+  win.webContents.on('did-start-navigation', (d) => started.push(d.url));
+  fake.appEvents.emit('second-instance', {}, ['getway-chat', `getway-chat://chat/${A}/m/${M}/image/2`], '/');
+  assert.equal(win.webContents.url, START);
+  fake.onOpenExternal = async (url) => {
+    const a = new URL(url);
+    await realFetch(`${a.searchParams.get('redirect_uri')}?code=c0de&state=${a.searchParams.get('state')}`);
+  };
+  await fake.handlers['getway:sign-in'](startFrame);
+  await until(() => win.webContents.url === `${GW}/#/chat/${A}?m=${M}&a=image%3A2`, 'the linked message');
+  assert.ok(started.includes(link), 'loaded as the gateway link');
+  // Landed: Try again after an outage opens the chat list, not that message again.
+  win.webContents.emit('did-fail-load', {}, -106, 'ERR_INTERNET_DISCONNECTED', CHAT, true);
+  await fake.handlers['getway:retry'](startFrame);
+  assert.equal(win.webContents.url, CHAT);
+  // A message link the gateway answers with its 404 page (no such chat) is done with as well.
+  fake.appEvents.emit('open-url', { preventDefault() {} }, `getway-chat://chat/${B}/m/${M}`);
+  assert.equal(win.webContents.url, `${GW}/chat/${B}/m/${M}`);
+  win.webContents.emit('did-fail-load', {}, -106, 'ERR_INTERNET_DISCONNECTED', CHAT, true);
+  await fake.handlers['getway:retry'](startFrame);
+  assert.equal(win.webContents.url, CHAT);
+  // A chat link after a message link opens the chat, not the message.
+  fake.hang.add(`${GW}/chat/${A}/m/${M}`);
+  fake.appEvents.emit('open-url', { preventDefault() {} }, `getway-chat://chat/${A}/m/${M}`);
+  fake.appEvents.emit('open-url', { preventDefault() {} }, `getway-chat://chat/${B}`);
+  await until(() => win.webContents.url === `${CHAT}/${B}`, 'the chat');
+  quit();
+});
+
 test('a file the agent sent downloads in the app, with its session; the chat stays; other links unchanged', async () => {
   net();
   const win = await launch({ cookies: [liveCookie()] });
@@ -501,12 +578,13 @@ test('a refused start-page load (Electron ERR_FAILED) is retried, so a session t
 });
 
 /** The app in CI's smoke mode (GETWAY_CHAT_SMOKE): runs until it exits, returns its report. */
-async function smokeRun({ ms, retryMs, media, setup = () => {} } = {}) {
+async function smokeRun({ ms, retryMs, media, clipboardMs, setup = () => {} } = {}) {
   const report = path.join(mkdtempSync(path.join(tmpdir(), 'gc-smoke-')), 'report.json');
   process.env.GETWAY_CHAT_SMOKE = report;
   if (media) process.env.GETWAY_CHAT_SMOKE_MEDIA = media;
   if (ms) process.env.GETWAY_CHAT_SMOKE_MS = String(ms);
   if (retryMs) process.env.GETWAY_CHAT_SMOKE_RETRY_MS = String(retryMs);
+  if (clipboardMs) process.env.GETWAY_CHAT_SMOKE_CLIPBOARD_MS = String(clipboardMs);
   process.env.GETWAY_CHAT_SMOKE_BACKOFF_MS = '1';
   try {
     reset({ userData: mkdtempSync(path.join(tmpdir(), 'gc-test-')) });
@@ -519,6 +597,7 @@ async function smokeRun({ ms, retryMs, media, setup = () => {} } = {}) {
     delete process.env.GETWAY_CHAT_SMOKE_RETRY_MS;
     delete process.env.GETWAY_CHAT_SMOKE_BACKOFF_MS;
     delete process.env.GETWAY_CHAT_SMOKE_MEDIA;
+    delete process.env.GETWAY_CHAT_SMOKE_CLIPBOARD_MS;
   }
   return { code: fake.exited, report: JSON.parse(readFileSync(report, 'utf8')) };
 }
@@ -586,6 +665,87 @@ test('smoke: ci/media is served to the window as the gateway serves it, and the 
   assert.equal(served['nope.txt'].status, 404);
   assert.equal(served['..%2Fsmoke.sh'].status, 404);
   assert.equal(report.guard, 'expired', 'the gateway guard still runs after the media step');
+});
+
+test('smoke: "Copy link" in a gateway page reaches the OS clipboard, then the window is back on the start page', async () => {
+  net();
+  const seen = {};
+  const { code, report } = await smokeRun({ setup: () => {
+    REDIRECT_TO_LOGIN();
+    fake.copyScript = async (value, url, gesture) => {
+      // The page this session serves at the gateway origin; every other https request passes through.
+      const handler = fake.protocolHandlers.https;
+      const page = await handler({ url });
+      seen.page = { status: page.status, type: page.headers.get('content-type'), body: await page.text() };
+      seen.passed = await handler({ url: 'https://agent-getway.f-proj.com/' });
+      Object.assign(seen, { url, gesture, permission: fake.permissionCheck(null, 'clipboard-sanitized-write', url),
+        focused: fake.windows[0].webContents.focused });
+      fake.clipboard = value;
+      return { focused: true, api: 'clipboard.writeText' };
+    };
+  } });
+  assert.equal(code, 0, JSON.stringify(report));
+  const link = 'https://agent-getway.f-proj.com/chat/0123456789abcdef01234567/m/65f0c1d2e3f4a5b6c7d8e9f0/image/0';
+  assert.deepEqual(report.clipboard, { ok: true, link, focused: true, api: 'clipboard.writeText', pasted: link, reads: 1 });
+  assert.equal(seen.url, 'https://agent-getway.f-proj.com/__getway-chat-smoke/copy-link');
+  assert.equal(seen.gesture, true, 'as a click would');
+  assert.equal(seen.focused, true);
+  assert.equal(seen.permission, true, 'guardPermissions lets the gateway origin write the clipboard');
+  assert.deepEqual(seen.page, { status: 200, type: 'text/html', body: '<!doctype html><title>copy link</title><button>Copy link</button>' });
+  assert.equal(seen.passed.status, 204);
+  assert.deepEqual(fake.netFetches.map(([u, o]) => [u, o]), [['https://agent-getway.f-proj.com/', { bypassCustomProtocolHandlers: true }]]);
+  assert.deepEqual(fake.protocolHandlers, {}, 'https is the network again before the gateway step');
+  const loads = fake.windows[0].webContents.loads;
+  const copyAt = loads.indexOf(seen.url);
+  assert.ok(copyAt > 0 && loads[copyAt + 1].startsWith('file:'), loads.join('\n'));
+  assert.equal(report.guard, 'expired');
+});
+
+test('smoke: a copy that never reaches the clipboard fails the smoke and says how it tried', async () => {
+  net();
+  const verdict = { focused: false, api: null, writeText_error: 'NotAllowedError: Document is not focused.',
+    execCommand_error: 'x' };
+  const { code, report } = await smokeRun({ setup: () => {
+    REDIRECT_TO_LOGIN();
+    fake.copyScript = async () => verdict;
+  } });
+  assert.equal(code, 1);
+  assert.equal(report.ok, false);
+  assert.deepEqual({ ...report.clipboard, link: undefined }, { ...verdict, ok: false, link: undefined, pasted: '', reads: 1 },
+    'a copy the page says failed is read once, not waited for');
+});
+
+test('smoke: a copy that reaches the OS clipboard after writeText resolved still passes (macOS CI)', async () => {
+  net();
+  const t0 = Date.now();
+  const { code, report } = await smokeRun({ setup: () => {
+    REDIRECT_TO_LOGIN();
+    fake.copyScript = async (value) => {
+      // The renderer's promise resolves first; the browser process commits the text later.
+      setTimeout(() => { fake.clipboard = value; }, 350);
+      return { focused: true, api: 'clipboard.writeText' };
+    };
+  } });
+  assert.equal(code, 0, JSON.stringify(report));
+  assert.equal(report.clipboard.ok, true);
+  assert.equal(report.clipboard.pasted, report.clipboard.link);
+  assert.ok(report.clipboard.reads > 1, JSON.stringify(report.clipboard));
+  assert.ok(Date.now() - t0 >= 350);
+});
+
+test('smoke: a copy the page says it made that never shows on the OS clipboard fails after the wait', async () => {
+  net();
+  const t0 = Date.now();
+  const { code, report } = await smokeRun({ clipboardMs: 400, setup: () => {
+    REDIRECT_TO_LOGIN();
+    fake.copyScript = async () => ({ focused: true, api: 'clipboard.writeText' });
+  } });
+  assert.equal(code, 1);
+  assert.equal(report.clipboard.ok, false);
+  assert.equal(report.clipboard.pasted, '');
+  assert.ok(report.clipboard.reads > 1, JSON.stringify(report.clipboard));
+  assert.ok(Date.now() - t0 >= 400, 'it waited SMOKE_CLIPBOARD_MS');
+  assert.equal(report.guard, 'expired', 'the gateway step still runs');
 });
 
 test('smoke: a video that does not play fails the smoke and says why', async () => {
