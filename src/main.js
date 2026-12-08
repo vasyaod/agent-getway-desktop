@@ -40,6 +40,9 @@ const SMOKE_BACKOFF_MS = Number(process.env.GETWAY_CHAT_SMOKE_BACKOFF_MS) || 5_0
 // GETWAY_CHAT_SMOKE_MEDIA=<dir> (ci/media): the smoke also shows an image and plays an MP4 and a
 // WebM in the window, the kinds the chat shows inline (smokeMedia()).
 const SMOKE_MEDIA = process.env.GETWAY_CHAT_SMOKE_MEDIA || '';
+// How long the smoke's "Copy link" check waits for the page's copy to show on the OS clipboard
+// (smokeClipboard()). Tests shorten it.
+const SMOKE_CLIPBOARD_MS = Number(process.env.GETWAY_CHAT_SMOKE_CLIPBOARD_MS) || 5_000;
 if (SMOKE) app.setPath('userData', path.join(tmpdir(), `getway-chat-smoke-${process.pid}`));
 
 // Smoke only: what the window and the guard did since the gateway load started, so a red run
@@ -785,7 +788,7 @@ const MEDIA_CHECK = `(async () => {
  * origin, the only one guardPermissions lets use the clipboard. No signed-in gateway in CI, so
  * this session serves one page at a gateway URL itself (every other https request passes through
  * untouched) and stops as soon as the copy is done; the window goes back to the start page.
- * Passes when the OS clipboard holds the link.
+ * Passes when the OS clipboard holds the link within SMOKE_CLIPBOARD_MS.
  */
 const SMOKE_COPY_PAGE = `https://${GATEWAY_HOST}/__getway-chat-smoke/copy-link`;
 const SMOKE_COPY_LINK = `https://${GATEWAY_HOST}/chat/0123456789abcdef01234567/m/65f0c1d2e3f4a5b6c7d8e9f0/image/0`;
@@ -801,8 +804,23 @@ async function smokeClipboard() {
     showWindow();
     win.webContents.focus();
     Object.assign(out, await win.webContents.executeJavaScript(`${COPY_TEXT}(${JSON.stringify(SMOKE_COPY_LINK)})`, true));
-    out.pasted = await clipboard.readText();
+    // The page's navigator.clipboard.writeText resolves in the renderer once it has SENT the text
+    // to the browser process, not once the OS clipboard holds it, so the first read can come too
+    // early (macOS CI read "" right after a resolved writeText). A copy the page says it made is
+    // read again every 100 ms until the link is there or SMOKE_CLIPBOARD_MS has passed.
+    const until = Date.now() + (out.api ? SMOKE_CLIPBOARD_MS : 0);
+    out.reads = 0;
+    for (;;) {
+      out.pasted = await clipboard.readText();
+      out.reads++;
+      if (out.pasted === SMOKE_COPY_LINK || Date.now() >= until) break;
+      await new Promise((r) => { setTimeout(r, 100); });
+    }
     out.ok = out.pasted === SMOKE_COPY_LINK;
+    if (!out.ok && clipboard.read) { // what the clipboard holds instead, for a red run's report
+      out.types = (await clipboard.read().catch((e) => [{ types: [String(e && e.message)] }]))
+        .map((item) => item && item.types);
+    }
   } catch (e) {
     out.error = String(e && e.message);
   } finally {

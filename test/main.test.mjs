@@ -578,12 +578,13 @@ test('a refused start-page load (Electron ERR_FAILED) is retried, so a session t
 });
 
 /** The app in CI's smoke mode (GETWAY_CHAT_SMOKE): runs until it exits, returns its report. */
-async function smokeRun({ ms, retryMs, media, setup = () => {} } = {}) {
+async function smokeRun({ ms, retryMs, media, clipboardMs, setup = () => {} } = {}) {
   const report = path.join(mkdtempSync(path.join(tmpdir(), 'gc-smoke-')), 'report.json');
   process.env.GETWAY_CHAT_SMOKE = report;
   if (media) process.env.GETWAY_CHAT_SMOKE_MEDIA = media;
   if (ms) process.env.GETWAY_CHAT_SMOKE_MS = String(ms);
   if (retryMs) process.env.GETWAY_CHAT_SMOKE_RETRY_MS = String(retryMs);
+  if (clipboardMs) process.env.GETWAY_CHAT_SMOKE_CLIPBOARD_MS = String(clipboardMs);
   process.env.GETWAY_CHAT_SMOKE_BACKOFF_MS = '1';
   try {
     reset({ userData: mkdtempSync(path.join(tmpdir(), 'gc-test-')) });
@@ -596,6 +597,7 @@ async function smokeRun({ ms, retryMs, media, setup = () => {} } = {}) {
     delete process.env.GETWAY_CHAT_SMOKE_RETRY_MS;
     delete process.env.GETWAY_CHAT_SMOKE_BACKOFF_MS;
     delete process.env.GETWAY_CHAT_SMOKE_MEDIA;
+    delete process.env.GETWAY_CHAT_SMOKE_CLIPBOARD_MS;
   }
   return { code: fake.exited, report: JSON.parse(readFileSync(report, 'utf8')) };
 }
@@ -684,7 +686,7 @@ test('smoke: "Copy link" in a gateway page reaches the OS clipboard, then the wi
   } });
   assert.equal(code, 0, JSON.stringify(report));
   const link = 'https://agent-getway.f-proj.com/chat/0123456789abcdef01234567/m/65f0c1d2e3f4a5b6c7d8e9f0/image/0';
-  assert.deepEqual(report.clipboard, { ok: true, link, focused: true, api: 'clipboard.writeText', pasted: link });
+  assert.deepEqual(report.clipboard, { ok: true, link, focused: true, api: 'clipboard.writeText', pasted: link, reads: 1 });
   assert.equal(seen.url, 'https://agent-getway.f-proj.com/__getway-chat-smoke/copy-link');
   assert.equal(seen.gesture, true, 'as a click would');
   assert.equal(seen.focused, true);
@@ -709,7 +711,41 @@ test('smoke: a copy that never reaches the clipboard fails the smoke and says ho
   } });
   assert.equal(code, 1);
   assert.equal(report.ok, false);
-  assert.deepEqual({ ...report.clipboard, link: undefined }, { ...verdict, ok: false, link: undefined, pasted: '' });
+  assert.deepEqual({ ...report.clipboard, link: undefined }, { ...verdict, ok: false, link: undefined, pasted: '', reads: 1 },
+    'a copy the page says failed is read once, not waited for');
+});
+
+test('smoke: a copy that reaches the OS clipboard after writeText resolved still passes (macOS CI)', async () => {
+  net();
+  const t0 = Date.now();
+  const { code, report } = await smokeRun({ setup: () => {
+    REDIRECT_TO_LOGIN();
+    fake.copyScript = async (value) => {
+      // The renderer's promise resolves first; the browser process commits the text later.
+      setTimeout(() => { fake.clipboard = value; }, 350);
+      return { focused: true, api: 'clipboard.writeText' };
+    };
+  } });
+  assert.equal(code, 0, JSON.stringify(report));
+  assert.equal(report.clipboard.ok, true);
+  assert.equal(report.clipboard.pasted, report.clipboard.link);
+  assert.ok(report.clipboard.reads > 1, JSON.stringify(report.clipboard));
+  assert.ok(Date.now() - t0 >= 350);
+});
+
+test('smoke: a copy the page says it made that never shows on the OS clipboard fails after the wait', async () => {
+  net();
+  const t0 = Date.now();
+  const { code, report } = await smokeRun({ clipboardMs: 400, setup: () => {
+    REDIRECT_TO_LOGIN();
+    fake.copyScript = async () => ({ focused: true, api: 'clipboard.writeText' });
+  } });
+  assert.equal(code, 1);
+  assert.equal(report.clipboard.ok, false);
+  assert.equal(report.clipboard.pasted, '');
+  assert.ok(report.clipboard.reads > 1, JSON.stringify(report.clipboard));
+  assert.ok(Date.now() - t0 >= 400, 'it waited SMOKE_CLIPBOARD_MS');
+  assert.equal(report.guard, 'expired', 'the gateway step still runs');
 });
 
 test('smoke: a video that does not play fails the smoke and says why', async () => {
